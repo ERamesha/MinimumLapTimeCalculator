@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Minimum Lap Time Calculator</title>
+<style>
+ body{font-family:sans-serif;max-width:520px;margin:30px auto;padding:0 15px}
+ label{display:block}
+ input,select,textarea,button{width:100%;padding:8px;margin:4px 0 12px;box-sizing:border-box}
+ table{width:100%;border-collapse:collapse;margin-bottom:15px} td,th{border:1px solid #ccc;padding:6px}
+ .REJECT{background:#f8b4b4} .CHECK{background:#ffe29a} .OK{background:#c6efce}
+</style>
+</head>
+<body>
+<h2>Minimum Lap Time Calculator</h2>
+<form id="form">
+ <label>Distance in metres (type any value)
+  <input id="distance" type="number" step="any" min="1" value="5000" required></label>
+ <label>Record time (optional, overrides world/Indian)
+  <input id="record" placeholder="00:12:35.360"></label>
+ <label>Gender
+  <select id="gender"><option value="M">Men</option><option value="F">Women</option></select></label>
+ <label>Reject laps based on
+  <select id="basis"><option value="world">World record</option><option value="indian">Indian record</option></select></label>
+ <label>Number of laps
+  <input id="laps" type="number" min="1" step="1" value="12" required></label>
+ <label>Qualify time in minutes (optional)
+  <input id="qualify" type="number" step="any" min="0"></label>
+ <label>Lap times, separated by commas (optional)
+  <textarea id="lapTimes" rows="4" placeholder="00:01:59.500, 00:02:00.950"></textarea></label>
+ <button>Calculate</button>
+</form>
+<div id="out"></div>
+
+<script>
+// Records in seconds, checked December 2026. Update when a record is broken.
+// 1600 m is converted: world from the mile record, Indian from the 1500 m record.
+const RECORDS = {
+  world: {
+    "1600M": 222.66 * 1600 / 1609.344, "1600F": 247.64 * 1600 / 1609.344,
+    "5000M": 755.36, "5000F": 838.06
+  },
+  indian: {
+    "1600M": 215.24 * 1600 / 1500, "1600F": 244.78 * 1600 / 1500,
+    "5000M": 783.93, "5000F": 904.26
+  }
+};
+
+// Stored record, or an estimate for other distances (Riegel formula)
+function recordFor(basis, distance, gender) {
+  const table = RECORDS[basis];
+  if (table[distance + gender]) return table[distance + gender];
+  const base = distance < 3000 ? 1600 : 5000;
+  return table[base + gender] * Math.pow(distance / base, 1.06);
+}
+
+function fmt(seconds) {
+  const ms = Math.round(seconds * 1000);
+  const p = (n, w = 2) => String(n).padStart(w, "0");
+  return p(Math.floor(ms / 3600000)) + ":" + p(Math.floor(ms / 60000) % 60) + ":" +
+         p(Math.floor(ms / 1000) % 60) + "." + p(ms % 1000, 3);
+}
+
+// Accepts 75.5, 1:15.5 or 00:01:15.500
+function parseTime(text) {
+  const parts = text.trim().split(":");
+  if (parts.length > 3 || parts.some(x => !/^\s*(\d+(\.\d*)?|\.\d+)\s*$/.test(x)))
+    throw new Error("Invalid time: " + text);
+  return parts.reduce((total, x) => total * 60 + Number(x), 0);
+}
+
+function calculate({distance, gender, basis, laps, record, qualify, lapTimes}) {
+  if (!(distance > 0)) throw new Error("Distance must be more than 0 metres");
+  if (!Number.isInteger(laps) || laps < 1) throw new Error("Laps must be 1 or more");
+  const manual = record.trim() ? parseTime(record) : null;
+  if (manual !== null && !(manual > 0)) throw new Error("Record time must be more than 0");
+  if (manual === null && (distance < 1000 || distance > 10000))
+    throw new Error("For distances outside 1000-10000 m, enter the record time");
+
+  const names = manual !== null ? ["manual"] : ["world", "indian"];
+  const records = names.map(name => {
+    const time = manual !== null ? manual : recordFor(name, distance, gender);
+    return {name, time, minLap: time / laps};
+  });
+  const used = records.find(r => r.name === basis) || records[0];
+  const minLap = used.minLap;
+
+  const times = lapTimes.split(/[,\n]/).filter(t => t.trim()).map(parseTime);
+  if (times.length > laps) throw new Error("More lap times than laps");
+
+  const total = times.reduce((a, b) => a + b, 0);
+  const checks = times.map((t, i) => {
+    let status = "OK";
+    if (t < minLap) status = "REJECT";
+    else if (times.length > 1 && t < 0.8 * (total - t) / (times.length - 1)) status = "CHECK";
+    return {lap: i + 1, time: t, status};
+  });
+
+  let result = "";
+  if (times.length) {
+    if (checks.some(c => c.status === "REJECT")) result = "REJECTED";
+    else if (times.length < laps) result = "NOT QUALIFIED - laps missing";
+    else if (qualify && total > qualify * 60) result = "NOT QUALIFIED - over time limit";
+    else if (checks.some(c => c.status === "CHECK")) result = "VERIFY - possible short cut";
+    else result = qualify ? "QUALIFIED" : "OK";
+  }
+  const estimated = manual === null && !RECORDS.world[distance + gender];
+  return {records, used, minLap, estimated, checks, total, result,
+          lapLength: distance / laps, average: qualify ? qualify * 60 / laps : null};
+}
+
+const $ = id => document.getElementById(id);
+
+$("form").addEventListener("submit", event => {
+  event.preventDefault();
+  try {
+    const r = calculate({
+      distance: Number($("distance").value), gender: $("gender").value,
+      basis: $("basis").value, laps: Number($("laps").value),
+      record: $("record").value, qualify: Number($("qualify").value),
+      lapTimes: $("lapTimes").value
+    });
+    const label = n => n === "manual" ? "Your record" : n === "world" ? "World record" : "Indian record";
+    let html = `<h3>Reject below: ${fmt(r.minLap)} (${r.minLap.toFixed(3)} s)</h3>
+      <p>Lap length: ${r.lapLength.toFixed(2)} m</p>`;
+    if (r.estimated) html += `<p style="color:#b26a00">No record stored for this distance. Times are estimates.</p>`;
+    html += "<table><tr><th>Based on</th><th>Record time</th><th>Minimum lap</th></tr>" +
+      r.records.map(x => `<tr><td>${label(x.name)}</td><td>${fmt(x.time)}</td><td>${fmt(x.minLap)}</td></tr>`).join("") +
+      "</table>";
+    if (r.average) html += `<p>Average lap to qualify: ${fmt(r.average)}</p>`;
+    if (r.checks.length) {
+      html += `<p><b>${r.result}</b> | Total: ${fmt(r.total)}</p>
+        <table><tr><th>Lap</th><th>Time</th><th>Status</th></tr>` +
+        r.checks.map(c => `<tr class="${c.status}"><td>${c.lap}</td><td>${fmt(c.time)}</td><td>${c.status}</td></tr>`).join("") +
+        "</table>";
+    }
+    $("out").innerHTML = html;
+  } catch (error) {
+    $("out").innerHTML = "";
+    const p = document.createElement("p");
+    p.style.color = "red";
+    p.textContent = error.message;
+    $("out").appendChild(p);
+  }
+});
+</script>
+</body>
+</html>
